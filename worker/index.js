@@ -79,7 +79,8 @@ function localeFor(text,geo){
  if(/\p{Script=Tamil}/u.test(text))return "ta";
  if(/\p{Script=Telugu}/u.test(text))return "te";
  if(/\p{Script=Cyrillic}/u.test(text))return geo==="UA"?"uk":geo==="KZ"?"kk":"ru";
- return localeByGeo[geo]||"en";
+ const locale=localeByGeo[geo]||"en";
+ return /^[\p{Script=Latin}\p{M}\p{N}\p{P}\p{Z}]+$/u.test(text)&&["ru","uk","kk","hi","ja","ko"].includes(locale)?"en":locale;
 }
 function makeLexicon(d){
  const words=new Map();
@@ -120,6 +121,56 @@ function suffixHint(word,locale){
  return null;
 }
 // Длинные поисковые имена с неизвестной грамматикой не получают случайную категорию.
+// Compact dictionaries for frequent news, finance, sport and entertainment queries.
+const addedVocabulary={
+ en:{noun:'cricket bank fund fuel footballer player coach manager president minister court courts law lawyer assets pension moon christmas eve airline airlines airport flight flights strike salary tax taxes bitcoin crypto oil gas diesel inflation interest rate rates budget debt war peace treaty earthquake fire flood storm hurricane typhoon power energy security flaw recall university student students council election vote votes bankruptcy prison worker workers job jobs holiday school health hospital company business money economy stock exchange earnings share shares medal cup tournament championship score scores draw goal goals concert album song singer actor actress trailer episode season release update sale discount fulltime overtime schedule pregnancy',verb:'freeze freezes frozen close closing closed open opening cancel cancelled canceled suspend suspended announce announced arrest arrested dies died resign resigned return returns rise rises falling fall falls',adjective:'full lunar solar total partial financial economic political general public private severe heavy strong cold warm hot daily annual local global official social federal supreme electric diesel',adverb:'tonight worldwide',service:'vs versus'},
+ ru:{noun:'банк банка банки банке фонд фонда топливо топлива футболист футболиста футболисты область области аренда аренды нейтралитет нейтралитета декабрь декабря биткоин биткоина криптовалюта нефть газа газ зарплата пенсия пенсии налог налоги активы активов работник работники работника работнику суд суда суде адвокат закон закона президент президента министр министра правительство правительства университет университета студент студенты студента самолёт самолет самолета рейс рейса авиакомпания авиакомпании луна луны полнолуние затмение чемпион чемпионата лига лиги клуб клуба клубы металлург трактор война войны мир мира экономика экономики инфляция инфляции ставка ставки авария аварии пожар пожара наводнение землетрясение шторм штормовое предупреждение школы школа больница здоровье компания компании бизнес бизнеса деньги денег акция акции акций праздник праздника рождество рождения актёр актер актера актриса певец певица песня песни альбом серии сезон сезона обновление дата декабря января февраля марта апреля мая июня июля августа сентября октября ноября',adjective:'дизельный дизельная дизельное дизельные полный полная полное полные замороженный замороженные международный международная международное международные валютный валютная валютное валютные ленинградская ленинградской смоленская смоленской социальное социальный социальная российская российской финансовый финансовая финансовые',verb:'заморозили заморожены закроют закрыли закрыт закрыта открыли отменили отменён отменен умер погиб назначили арестовали задержали',service:'против'},
+ uk:{noun:'банк банку фонд фонду пальне паливо оренда оренди грудень грудня біткоїн нейтралітет нейтралітету область області уряд зарплата пенсія студент університет',adjective:'валютний валютна міжнародна міжнародне міжнародні дизельний дизельне',verb:'заморозили заморожені'},
+ es:{noun:'letrado letrados cortes corte abogado abogados trabajador trabajadora trabajadores gasolina combustible pensión pension pensiones prisión activos huelga luna navidad neutralidad alquiler banco fondo inflación acciones avión vuelos',adjective:'mayor mayores generales general lleno llena completo completa lunar congelado congelados congeladas',verb:'congelar congelan congelados'},
+ pt:{noun:'prisão pensão trabalhador trabalhadora trabalhadores ativos banco fundo combustível gasolina natal lua inflação ações voo voos',adjective:'cheia cheio lunar congelado congelada congelados',verb:'congelar congelam'},
+ fr:{noun:'banque fonds carburant gazole pétrole grève retraite pension actifs travailleur travailleuse travailleurs lune noël avion vols inflation faillite',adjective:'pleine plein lunaire gelé gelés',verb:'geler gelés'},
+ de:{noun:'bank fonds kraftstoff diesel rente renten vermögen arbeitnehmer arbeitnehmerin mond weihnachten streik inflation insolvenz',adjective:'voll voller volle lunar gefroren'},
+ it:{noun:'banca fondo carburante gasolio pensione lavoratore lavoratrice lavoratori beni luna natale sciopero decreto neutralità inflazione bancarotta',adjective:'piena pieno lunare congelato congelati'},
+ tr:{noun:'banka fon yakıt mazot emeklilik maaş varlıklar işçi çalışan ay enflasyon',adjective:'dolu dondurulmuş'},
+ ko:{noun:'학생회장 회장 학생 대학 학교 대통령 총리 의원 노동자 연금 은행 기금 자산 연료 경유 보름달 크리스마스 파업 물가',adjective:'국제적인 금융'},
+ ja:{noun:'学生 会長 大学 年金 銀行 基金 燃料 軽油 満月 クリスマス ストライキ 凍結 首相 大統領'},
+ zh:{noun:'学生 会长 大学 养老金 银行 基金 燃料 柴油 满月 圣诞节 罢工 冻结 总理 总统'}
+};
+for(const [locale,groups] of Object.entries(addedVocabulary)){
+ const lexicon=localeWords.get(locale)||new Map();
+ for(const [tag,text] of Object.entries(groups))for(const word of text.split(' '))lexicon.set(word,tag);
+ localeWords.set(locale,lexicon);
+}
+// Names are matched as phrases, so lower-case RSS titles do not erase identity.
+const entityAliases=[
+ 'sri lanka','sri lankan','qatar airways','al nassr','al-nassr','al ahli','al-ahli','al-ahli saudi','аль-наср','аль-ахли джидда','olympiakos','olympiacos','олимпиакос','aek','аек','lakers','warriors','mavericks','celtics','real madrid','barcelona','manchester united','manchester city','liverpool','arsenal','chelsea','tottenham','juventus','inter milan','bayern munich','paris saint-germain','joventut','bnei herzliya',
+ 'united states','united kingdom','south korea','north korea','new zealand','south africa','saudi arabia','hong kong','new york','los angeles','san francisco','san antonio','springfield','sri lanka','kerala','mexico','qatar','singapour','singapore','румыния','румунія','вірменія','костанай','джидда','ленинградская область','смоленская область','роскомнадзор','международный валютный фонд','міжнародний валютний фонд',
+ 'rui costa','keira knightley','mert müldür','anna gondola','joe russo','michael jordan','karan johar','david benedict','cliff booth','ilia topuria','alberto núñez feijóo','hande erçel','sabrina sato','mithat bülent özmen','michael smith','anil kapoor','lily collins','sam altman','robert redford','ralph fiennes','clint eastwood','sigourney weaver','andy roddick','elina switolina','elina svitolina','victor manuel','víctor manuel','pierluigi diaco','tomaso montanari','guido castelli','isaiah joe','nikola milenković','sarah santaolalla','sarah cooper','cooper flagg','zaccharie risacher','brandin podziemski','morez johnson jr','skaugum','kirkcaldy','werwulf','playstation','playstation store','grand theft auto','grand theft auto online','gta','netflix','chatgpt','openai','google','youtube','apple','microsoft','tesla','tiktok','instagram','spotify','amazon','fifa','uefa','ufc','nba','nfl','nhl','bbc','cnn','nytimes','reuters','btc-echo','제주대','심형탁','이언주','허경영','김용빈','佐藤 佐奈','佐藤佐奈','豊永 阿紀','豊永阿紀','田中 稔','田中稔','ウォール街','सुचित्रा बांदेकर'
+];
+const givenNames=new Set(('michael david john james robert william thomas richard joseph daniel matthew anthony mark donald steven paul andrew joshua kevin brian george edward ronald timothy jason jeffrey ryan jacob gary nicholas eric jonathan stephen larry justin benjamin samuel alexander patrick jack dennis jerry tyler aaron adam nathan peter zachary douglas henry carl ethan walter christian jeremy keith roger terry sean austin jesse dylan albert philip bruce ralph roy eugene russell louis bobby vincent billy joe sam tom andy chris nick alex karan anil raj rajesh amit amir aamir arjun vijay ajay shah rui mert mithat bülent guido pierluigi tomaso alberto víctor victor xavier francis nikola elina keira anna sarah sabrina lily hande sigourney nayara rebecca maria maría mary jennifer linda patricia elizabeth barbara susan jessica karen nancy lisa betty margaret sandra ashley kimberly emily donna michelle carol amanda melissa deborah stephanie rebecca sharon laura cynthia kathleen amy angela shirley brenda emma olivia sophia ava isabella charlotte amelia harper evelyn abigail sofia ella camila aria scarlett victoria madison luna grace chloe penelope riley zoey nora hannah lily eleanor hazel ellie violet aurora natalie emilia stella lucy hannah natalia clément brandin zaccharie').split(' '));
+const normalizeToken=word=>word.normalize('NFC').toLowerCase().replace(/[’]/g,"'");
+const aliasCache=new Map();
+function classifyPhrase(text,geo){
+ const items=segments(text,geo).map(text=>({text,tag:classify(text,geo)}));
+ const normalized=items.map(item=>normalizeToken(item.text));
+ const locale=localeFor(text,geo);
+ let aliases=aliasCache.get(locale);
+ if(!aliases){aliases=entityAliases.map(alias=>segments(alias,geo).map(normalizeToken)).sort((a,b)=>b.length-a.length);aliasCache.set(locale,aliases);}
+ for(let start=0;start<items.length;start++)for(const alias of aliases){
+  if(alias.every((word,index)=>normalized[start+index]===word)){
+   for(let index=start;index<start+alias.length;index++)if(!['number','punct'].includes(items[index].tag))items[index].tag='name';
+   break;
+  }
+ }
+ // Require a neighbouring unknown word: a common first name alone is insufficient.
+ for(let index=0;index<items.length-1;index++){
+  if(givenNames.has(normalized[index])&&['unknown','name'].includes(items[index].tag)&&items[index+1].tag==='unknown'&&/^\p{L}[\p{L}\p{M}'’-]*$/u.test(items[index+1].text)){
+   items[index].tag='name';items[index+1].tag='name';
+  }
+ }
+ return items;
+}
+
 function classify(w,geo){
  const locale=localeFor(w,geo),l=w.normalize("NFC").toLocaleLowerCase(locale);if(/^\p{N}+(?:[.,:/-]\p{N}+)*$/u.test(w))return "number";
  if(!/[\p{L}\p{N}]/u.test(w))return "punct";
@@ -133,7 +184,7 @@ function classify(w,geo){
  if(/^\p{Lu}/u.test(w)&&/[\p{Ll}]/u.test(w))return "name";
  return "unknown";
 }
-const countryNames=${JSON.stringify(countries)};
+const countryNames={"RU":"Россия","US":"США","GB":"Великобритания","CA":"Канада","AU":"Австралия","DE":"Германия","FR":"Франция","IT":"Италия","ES":"Испания","BR":"Бразилия","IN":"Индия","JP":"Япония","KR":"Южная Корея","TR":"Турция","KZ":"Казахстан","UA":"Украина"};
 const regionCache=new Map();
 const tokens=[];
 let state="idle",runId=0;
@@ -194,8 +245,9 @@ function fitViewport(){
  if(!tokens.length)hideMetadata();
  if(trimmed&&state==="filling")finishFill();
 }
-function addToken(text,geo){
- const el=document.createElement("span"),tag=classify(text,geo);
+function addToken(word,geo){
+ const text=typeof word==="string"?word:word.text;
+ const el=document.createElement("span"),tag=typeof word==="string"?classify(text,geo):word.tag;
  el.className="token";el.textContent=text;el.style.background=categories[tag][1];
  el.setAttribute("aria-label",text+": "+categories[tag][0]);
  tokens.push({text,geo,el});target.insertBefore(el,minus);reserveMetadata();
@@ -223,7 +275,7 @@ async function getPhrase(cycle){
    if(!items.length)continue;
    const item=items[Math.floor(Math.random()*items.length)];
    cycle.lastGeo=geo;cycle.usedTitles.add(item.title);
-   return {geo,words:segments(item.title,geo)};
+   return {geo,words:classifyPhrase(item.title,geo)};
   }catch{}
  }
  throw new Error("Не удалось получить тренды. Попробуй ещё раз.");
