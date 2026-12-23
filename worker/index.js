@@ -1,0 +1,268 @@
+const countries = {RU:"Россия",US:"США",GB:"Великобритания",CA:"Канада",AU:"Австралия",DE:"Германия",FR:"Франция",IT:"Италия",ES:"Испания",BR:"Бразилия",IN:"Индия",JP:"Япония",KR:"Южная Корея",TR:"Турция",KZ:"Казахстан",UA:"Украина"};
+const cache = new Map();
+const entities = {amp:"&",lt:"<",gt:">",quot:'"',apos:"'",nbsp:" "};
+function decode(s) { return s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (m,k)=>{if(k.startsWith("#")){const n=k[1].toLowerCase()==="x"?parseInt(k.slice(2),16):Number(k.slice(1));return n>0&&n<=0x10FFFF?String.fromCodePoint(n):m;}return entities[k]??m;}).trim(); }
+function field(xml, tag){return decode((xml.match(new RegExp("<"+tag+"(?:\\s[^>]*)?>([\\s\\S]*?)<\\/"+tag+">","i"))||[])[1]||"");}
+function parseRSS(xml){let result=[];for(const m of xml.matchAll(/<item(?:\s[^>]*)?>([\s\S]*?)<\/item>/gi)){const title=field(m[1],"title");if(title&&!result.some(x=>x.title===title))result.push({title,traffic:field(m[1],"ht:approx_traffic"),published:field(m[1],"pubDate")});}return result;}
+const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"}});
+export default {async fetch(request){
+ const url=new URL(request.url); if(url.pathname==="/api/trends"){
+ const geo=(url.searchParams.get("geo")||"RU").toUpperCase();if(!countries[geo])return json({error:"Неизвестный регион"},400);
+ const current=cache.get(geo);if(current&&Date.now()-current.time<180000&&url.searchParams.get("refresh")!=="1")return json({items:current.items,updated:current.time,geo,stale:false});
+ try{const res=await fetch("https://trends.google.com/trending/rss?geo="+geo,{headers:{"Accept":"application/rss+xml, application/xml, text/xml, */*","User-Agent":"TrendTextLab/1.0"},signal:AbortSignal.timeout(12000)});
+ if(!res.ok)throw new Error("HTTP "+res.status);
+ const items=parseRSS(await res.text());if(!items.length)throw new Error("Лента не содержит запросов");
+ const entry={items,time:Date.now()};cache.set(geo,entry);return json({items,updated:entry.time,geo,stale:false});
+ }catch(e){if(current)return json({items:current.items,updated:current.time,geo,stale:true,error:String(e.message)});return json({error:"Не удалось получить RSS Google Trends: "+String(e.message),geo},502);}
+ }
+ if(url.pathname!=="/")return new Response("Not found",{status:404});
+ return new Response(HTML,{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store"}});
+}};
+const HTML=String.raw`<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Trend Text Lab</title>
+<style>
+:root{color-scheme:dark;--bg:#101110;--line:#323532;--text:#f1f0eb;font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text)}
+main{width:100%;height:100vh;height:100dvh;min-height:0;padding:clamp(8px,1.25vw,16px);display:flex;flex-direction:column;gap:12px;overflow:hidden}
+.canvas{position:relative;flex:1 1 0;min-height:0;min-width:0;width:100%;display:flex;flex-direction:column;justify-content:flex-start;padding:0;overflow:hidden}
+.phrase{display:flex;flex:0 0 auto;min-width:0;width:100%;flex-wrap:wrap;align-items:center;align-content:center;gap:.16em .12em;font-size:48px;font-weight:650;line-height:1.23;letter-spacing:-.065em;overflow-wrap:anywhere}
+.token{display:inline-block;max-width:100%;min-width:0;padding:.025em .12em .07em;border-radius:.06em;color:#101410;white-space:normal;overflow-wrap:anywhere;cursor:default}.token:focus-visible{outline:2px solid white;outline-offset:3px}
+.control{font:inherit;line-height:inherit;letter-spacing:inherit;width:1.325em;height:1.325em;flex:0 0 auto;padding:0;border:0;background:#ff8b38;color:#101410;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.control::before{content:"";display:block;width:.5em;height:.58em;background:currentColor;clip-path:polygon(0 0,100% 50%,0 100%);transform:translateX(.035em)}.control.reverse::before{transform:translateX(-.035em) rotate(180deg)}.control:hover:not(:disabled){background:#ffa25f}.control:disabled{cursor:default}.reserve{visibility:hidden;pointer-events:none}
+.control:not(:disabled):not(.reserve){animation:reverse-pulse 1.25s ease-in-out infinite}
+@keyframes reverse-pulse{0%,100%{opacity:1}50%{opacity:.42}}
+@media(prefers-reduced-motion:reduce){.control:not(:disabled):not(.reserve){animation:none}}
+.meta{flex:0 0 auto;margin-top:10px;color:#797c78;font-size:12px;line-height:1.5;font-weight:400;letter-spacing:0;overflow-wrap:anywhere}
+.err{color:#ffb5a9;font-size:14px;line-height:1.4;flex:0 0 auto}.hidden{display:none!important}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+@media(max-width:560px){main{padding:8px;gap:8px}}
+</style></head><body><main>
+<div id="error" class="err hidden" role="alert"></div><div id="status" class="sr-only" aria-live="polite"></div>
+<section class="canvas" id="canvas" aria-label="Холст с цветовой токенизацией"><div class="phrase" id="phrase"><button id="add" class="token control" type="button" aria-label="Заполнить трендами"></button></div><div id="meta" class="meta hidden">Google Trends · <time id="created"></time></div></section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const categories={noun:["Существительное","#88b7ea"],verb:["Глагол","#f3a589"],adjective:["Прилагательное","#a9d49a"],adverb:["Наречие","#cab0e9"],service:["Служебное слово","#f0d280"],name:["Имя / название","#84c8be"],number:["Число","#e5a9cd"],punct:["Пунктуация","#7e8985"],unknown:["Не определено","#deded4"]};
+const dictionaries={
+ service:"в на за из к по под от над до у о об для при про с со и или а но да не ни ли же бы что как если то это the a an and or but of in on at for to with by from as is are was were be been this that it he she we they",
+ noun:"погода новости прогноз курс доллар рубль евро матч футбол хоккей игра чемпионат сериал фильм кино музыка концерт концертный снег дождь зима лето весна осень день год месяц неделя сегодня результаты расписание билеты цена магазин карта карты город аэропорт поезд спорт выборы финал команда праздник новый год weather news forecast match football hockey basketball game games film movie films tv show music concert snow rain winter summer day year month schedule results tickets price city airport team holiday finals final election elections stock stocks market markets league",
+ verb:"купить продать смотреть скачать узнать найти получить играет играть купить победил выиграл проиграл будет идут идет go goes play plays played win wins won lose lost download watch buy sell get find lives",
+ adjective:"новый новая новое новые старый старая большой большая русский российский зимний зимняя американский бесплатный бесплатная бесплатное главный главная последние новый new old latest live free big small national international russian american",
+ adverb:"сейчас вчера завтра сегодня онлайн быстро бесплатно directly now today yesterday tomorrow online quickly live"
+};
+// Small locale-specific vocabularies; unknown words are deliberately left unclassified.
+const localeByGeo={RU:"ru",US:"en",GB:"en",CA:"en",AU:"en",DE:"de",FR:"fr",IT:"it",ES:"es",BR:"pt",IN:"hi",JP:"ja",KR:"ko",TR:"tr",KZ:"kk",UA:"uk"};
+const extraDictionaries={
+ de:{service:"der die das den dem des ein eine einer einem einen und oder aber mit ohne von zu für auf in im am an aus bei über unter als dass nicht ist sind war werden",noun:"wetter nachrichten prognose spiel spiele fußball meisterschaft liga mannschaft ergebnis ergebnisse film serie kino musik konzert schnee regen winter sommer tag jahr monat woche preis tickets stadt flughafen zug sport wahlen finale feiertag aktien markt kurs börse euro dollar",verb:"kaufen verkaufen sehen schauen spielen gewinnen verlieren suchen finden herunterladen lesen",adjective:"neu neue neuer neues alt große großer kostenlos kostenloser deutsch deutsche letzte letzten national international",adverb:"heute gestern morgen jetzt online schnell live"},
+ fr:{service:"le la les un une des du de à au aux en dans sur sous avec sans pour par et ou mais ne pas est sont ce cette ces qui que",noun:"météo actualités nouvelles prévisions match football basket hockey jeu jeux championnat équipe résultat résultats film série cinéma musique concert neige pluie hiver été jour année mois semaine prix billet billets ville aéroport train sport élection élections finale fête bourse marché euro dollar",verb:"acheter vendre regarder télécharger savoir trouver jouer gagner perdre lire voir",adjective:"nouveau nouvelle nouveaux nouvelles ancien ancienne grand grande gratuit gratuite français française dernier dernière national international",adverb:"aujourd'hui hier demain maintenant vite rapidement directement"},
+ it:{service:"il lo la i gli le un uno una del della di da a al alla in con su per tra fra e o ma non che è sono",noun:"meteo notizie previsioni partita calcio basket gioco giochi campionato squadra risultato risultati film serie cinema musica concerto neve pioggia inverno estate giorno anno mese settimana prezzo biglietti città aeroporto treno sport elezioni finale festa borsa mercato euro dollaro",verb:"comprare vendere guardare scaricare sapere trovare giocare vincere perdere leggere vedere",adjective:"nuovo nuova nuovi nuove vecchio grande gratuito gratuita italiano italiana ultimo ultima nazionale internazionale",adverb:"oggi ieri domani adesso ora online subito velocemente"},
+ es:{service:"el la los las un una unos unas del de a al en con sin por para sobre entre y o pero no que es son se",noun:"tiempo clima noticias pronóstico partido partidos fútbol baloncesto juego juegos campeonato equipo resultado resultados película serie cine música concierto nieve lluvia invierno verano día año mes semana precio entradas boletos ciudad aeropuerto tren deporte elecciones final fiesta bolsa mercado euro dólar",verb:"comprar vender ver mirar descargar saber encontrar jugar ganar perder leer buscar",adjective:"nuevo nueva nuevos nuevas viejo grande gratis gratuito gratuita español española último última nacional internacional",adverb:"hoy ayer mañana ahora rápidamente directamente"},
+ pt:{service:"o a os as um uma uns umas do da dos das de em no na nos nas com sem por para sobre entre e ou mas não que é são",noun:"tempo clima notícias previsão jogo jogos futebol basquete campeonato equipe time resultado resultados filme série cinema música show concerto neve chuva inverno verão dia ano mês semana preço ingressos cidade aeroporto trem esporte eleições final festa bolsa mercado euro dólar",verb:"comprar vender assistir ver baixar saber encontrar jogar ganhar perder ler buscar",adjective:"novo nova novos novas velho grande grátis gratuito gratuita brasileiro brasileira último última nacional internacional",adverb:"hoje ontem amanhã agora rapidamente diretamente"},
+ tr:{service:"ve veya ama ile için de da bir bu şu o değil mi mı mu mü ne nasıl",noun:"hava haber haberler tahmin maç maçlar futbol basketbol oyun oyunlar şampiyona takım sonuç sonuçlar film dizi sinema müzik konser kar yağmur kış yaz gün yıl ay hafta fiyat bilet şehir havalimanı tren spor seçim final bayram borsa piyasa dolar euro",verb:"almak satmak izlemek indirmek öğrenmek bulmak oynamak kazanmak kaybetmek okumak",adjective:"yeni eski büyük ücretsiz türk son ulusal uluslararası",adverb:"bugün dün yarın şimdi hemen çevrimiçi hızlı canlı"},
+ uk:{service:"в у на за із з до від під над про для при через та і й або але не ні що як це є був була були",noun:"погода новини прогноз курс долар гривня євро матч футбол хокей гра ігри чемпіонат серіал фільм кіно музика концерт сніг дощ зима літо весна осінь день рік місяць тиждень результати розклад квитки ціна магазин карта місто аеропорт потяг спорт вибори фінал команда свято ринок біржа",verb:"купити продати дивитися завантажити дізнатися знайти грати перемогти виграти програти читати",adjective:"новий нова нове нові старий великий український безкоштовний останній головний міжнародний",adverb:"сьогодні вчора завтра зараз онлайн швидко безкоштовно"},
+ kk:{service:"мен және немесе бірақ үшін туралы дейін кейін да де та те емес бұл сол бар жоқ",noun:"ауа райы жаңалық жаңалықтар болжам матч футбол хоккей ойын чемпионат команда нәтиже нәтижелер фильм сериал кино музыка концерт қар жаңбыр қыс жаз көктем күз күн жыл ай апта баға билет қала әуежай пойыз спорт сайлау финал мереке нарық теңге доллар еуро",verb:"сатып алу сату көру жүктеу табу ойнау жеңу оқу",adjective:"жаңа ескі үлкен тегін қазақ соңғы ұлттық халықаралық",adverb:"бүгін кеше ертең қазір жылдам тікелей"},
+ hi:{service:"का की के में से पर और या लेकिन लिए तक को नहीं है हैं था थे यह वह जो कि",noun:"मौसम समाचार खबर खबरें मैच क्रिकेट फुटबॉल खेल टीम परिणाम फिल्म संगीत सिनेमा बारिश बर्फ सर्दी गर्मी दिन साल महीना सप्ताह कीमत टिकट शहर हवाईअड्डा ट्रेन चुनाव फाइनल बाजार रुपया डॉलर",verb:"खरीदना बेचना देखना डाउनलोड करना जानना ढूंढना खेलना जीतना हारना पढ़ना",adjective:"नया नई नए पुराना बड़ा मुफ्त भारतीय अंतिम राष्ट्रीय अंतरराष्ट्रीय",adverb:"आज कल अभी जल्दी तुरंत ऑनलाइन"},
+ ja:{service:"の に は が を と で へ も から まで や ない です ます",noun:"天気 ニュース 予報 試合 サッカー 野球 バスケ ゲーム 大会 チーム 結果 映画 ドラマ 音楽 コンサート 雪 雨 冬 夏 日 年 月 週間 価格 チケット 市 空港 電車 スポーツ 選挙 決勝 祝日 株 市場 円 冷蔵庫 自主 回収 地震",verb:"買う 売る 見る 探す 遊ぶ 勝つ 負ける 読む",adjective:"新しい 古い 大きい 無料 最終 最新 国内 国際",adverb:"今日 昨日 明日 今 すぐ オンライン"},
+ ko:{service:"은 는 이 가 을 를 에 의 와 과 로 으로 에서 도 만 부터 까지 하고 그리고 또는",noun:"날씨 뉴스 예보 경기 축구 야구 농구 게임 대회 팀 결과 영화 드라마 음악 콘서트 눈 비 겨울 여름 날 년 월 주 가격 티켓 도시 공항 기차 스포츠 선거 결승 휴일 주식 시장 원 지진 냉장고",verb:"사다 팔다 보다 찾다 하다 이기다 지다 읽다 검색하다",adjective:"새로운 오래된 큰 무료 최신 마지막 국내 국제",adverb:"오늘 어제 내일 지금 바로 온라인 빠르게"},
+ zh:{service:"的 了 在 和 与 或 但 不 是 为 对 从 到 及 被",noun:"天气 新闻 预报 比赛 足球 篮球 棒球 游戏 团队 结果 电影 电视剧 音乐 演唱会 雪 雨 冬天 夏天 日 年 月 周 价格 门票 城市 机场 火车 体育 选举 决赛 节日 股票 市场 地震 冰箱 召回",verb:"购买 卖 看 下载 知道 找到 玩 赢 输 阅读 搜索",adjective:"新 旧 大 免费 最新 国内 国际",adverb:"今天 昨天 明天 现在 立即 在线"},
+ kn:{service:"ಮತ್ತು ಅಥವಾ ಆದರೆ ಈ ಅದು ಇಲ್ಲ ಗೆ ನಲ್ಲಿ ಜೊತೆ",noun:"ಹವಾಮಾನ ಸುದ್ದಿ ಪಂದ್ಯ ಕ್ರಿಕೆಟ್ ಫುಟ್ಬಾಲ್ ಆಟ ತಂಡ ಫಲಿತಾಂಶ ಸಿನಿಮಾ ಸಂಗೀತ ಮಳೆ ಚಳಿ ಬೇಸಿಗೆ ದಿನ ವರ್ಷ ತಿಂಗಳು ವಾರ ಬೆಲೆ ಟಿಕೆಟ್ ನಗರ ರೈಲು ಚುನಾವಣೆ ಮಾರುಕಟ್ಟೆ",verb:"ನೋಡು ಖರೀದಿಸು ಹುಡುಕು ಗೆಲ್ಲು ಓದು",adjective:"ಹೊಸ ಹಳೆಯ ದೊಡ್ಡ ಉಚಿತ ಕೊನೆಯ",adverb:"ಇಂದು ನಿನ್ನೆ ನಾಳೆ ಈಗ"},
+ bn:{service:"এবং বা কিন্তু এই ওই এর কে থেকে জন্য মধ্যে না হয়",noun:"আবহাওয়া খবর সংবাদ ম্যাচ ক্রিকেট ফুটবল খেলা দল ফলাফল সিনেমা গান বৃষ্টি শীত গ্রীষ্ম দিন বছর মাস সপ্তাহ দাম টিকিট শহর ট্রেন নির্বাচন বাজার",verb:"কেনা বিক্রি দেখা খোঁজা খেলা পড়া",adjective:"নতুন পুরনো বড় বিনামূল্যে শেষ",adverb:"আজ গতকাল আগামীকাল এখন"},
+ ta:{service:"மற்றும் அல்லது ஆனால் இந்த அந்த இல்லை இல் உடன்",noun:"வானிலை செய்தி கிரிக்கெட் கால்பந்து போட்டி விளையாட்டு அணி முடிவு படம் இசை மழை பனி நாள் ஆண்டு மாதம் வாரம் விலை நகரம் ரயில் தேர்தல் சந்தை",verb:"வாங்க விற்க பார்க்க தேட படிக்க",adjective:"புதிய பழைய பெரிய இலவச கடைசி",adverb:"இன்று நேற்று நாளை இப்போது"},
+ te:{service:"మరియు లేదా కానీ ఈ ఆ కాదు లో తో కోసం",noun:"వాతావరణం వార్తలు క్రికెట్ ఫుట్‌బాల్ ఆట పోటీ జట్టు ఫలితం సినిమా సంగీతం వర్షం మంచు రోజు సంవత్సరం నెల వారం ధర టికెట్ నగరం రైలు ఎన్నికలు మార్కెట్",verb:"కొనడం అమ్మడం చూడటం వెతకడం చదవడం",adjective:"కొత్త పాత పెద్ద ఉచిత చివరి",adverb:"ఈరోజు నిన్న రేపు ఇప్పుడు"}
+};
+const globalNames="google youtube whatsapp instagram facebook microsoft apple amazon netflix tesla samsung sony toyota nissan honda adidas nike bmw volkswagen spotify tiktok chatgpt openai fifa uefa nba nfl nhl bbc cnn nytimes reuters fifa";
+function localeFor(text,geo){
+ if(/\p{Script=Hangul}/u.test(text))return "ko";
+ if(/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text))return "ja";
+ if(/\p{Script=Han}/u.test(text))return geo==="JP"?"ja":"zh";
+ if(/\p{Script=Devanagari}/u.test(text))return "hi";
+ if(/\p{Script=Kannada}/u.test(text))return "kn";
+ if(/\p{Script=Bengali}/u.test(text))return "bn";
+ if(/\p{Script=Tamil}/u.test(text))return "ta";
+ if(/\p{Script=Telugu}/u.test(text))return "te";
+ if(/\p{Script=Cyrillic}/u.test(text))return geo==="UA"?"uk":geo==="KZ"?"kk":"ru";
+ return localeByGeo[geo]||"en";
+}
+function makeLexicon(d){
+ const words=new Map();
+ for(const [tag,items] of Object.entries(d))for(const word of items.split(/\s+/u))if(word&&!words.has(word))words.set(word,tag);
+ return words;
+}
+const localeWords=new Map(Object.entries(extraDictionaries).map(([locale,data])=>[locale,makeLexicon(data)]));
+const knownNames=new Set(globalNames.split(" "));
+const wordsByTag=new Map();for(const [key,words] of Object.entries(dictionaries))for(const word of words.split(" "))if(!wordsByTag.has(word))wordsByTag.set(word,key);
+// Conservative, lightweight suffix hints. These are not morphological parsers.
+const suffixRules={
+ de:{adverb:"erweise wärts",noun:"ungen ung heiten heit keiten keit schaften schaft ismus ismen tion tionen ität itäten",adjective:"licher liche lich ischer ische isch baren bare bar losen lose los",verb:"ieren ierte ierten iert"},
+ fr:{adverb:"iquement eusement ablement iblement amment emment",noun:"tions tion sions sion ités ité ismes isme tudes tude ances ance ences ence",adjective:"euses euse eux iques ique ables able ibles ible",verb:"iser ifier issent issant aisser aient èrent"},
+ it:{adverb:"mente",noun:"zioni zione sioni sione menti mento ismi ismo ezze ezza",adjective:"abili abile ibili ibile osi oso ose osa istici istico istiche istica",verb:"zzando zzendo ando endo izzato izzata"},
+ es:{adverb:"mente",noun:"ciones ción siones sión dades dad tudes tud ismos ismo",adjective:"osos oso osas osa ables able ibles ible ísticos ísticas ístico ística",verb:"izando ificando iendo aron ieron arán erán irán arían erían irían"},
+ pt:{adverb:"mente",noun:"ções ção sões são dades dade ismos ismo mentos mento",adjective:"osos oso osas osa áveis ável íveis ível ísticos ísticas ístico ística",verb:"izando ificando ando endo indo aram eram iram"},
+ tr:{adverb:"casına cesine",noun:"cılık cilik culuk cülük lık lik luk lük",adjective:"sız siz suz süz",verb:"mak mek ıyor iyor uyor üyor acak ecek"},
+ uk:{adverb:"енько ечки",noun:"ння ття ість ості ство ством ція ції цій ниця ниці ник ника",adjective:"ський ська ське ські зький зька зьке зькі цький цька цьке цькі овий ова ове ові ний ного ному",verb:"тися тись ювати увати ити ати яти ють ються ається ується"},
+ kk:{adverb:"ынша інше",noun:"шылық шілік керлік герлік хана",adjective:"сыз сіз ғыш гіш",verb:"атын етін йтын йтін ылды ілді"},
+ hi:{adverb:"पूर्वक",noun:"पन ताओं करण वाद",adjective:"शील मय रहित",verb:"करना होना देना लेना"},
+ ja:{noun:"主義 学者 学校 性 化 学 館 者",adjective:"的 らしい っぽい",verb:"する した して された します ました ません"},
+ ko:{adverb:"적으로 스럽게",noun:"주의 학자 학과 학 성",adjective:"스럽다 스러운 답다 다운 적인",verb:"되다 된다 됐다 되는 했습니다 했다 한다"},
+ zh:{noun:"主义 主义者 学家 学者 性 论 学 者",adjective:"化的 性的 式的"},
+ kn:{adverb:"ವಾಗಿ",noun:"ತನ ಗಾರ ಗಾರಿಕೆ ಿಕೆ",verb:"ಿಸಲು ಿಸುತ್ತಿದೆ"},
+ bn:{adverb:"ভাবে",noun:"ত্ব বাদ তা",adjective:"মূলক জনক",verb:"ছিল ছেন বেন"},
+ ta:{adverb:"மாக",noun:"த்துவம் வியல் மை",adjective:"மான",verb:"கிறது கிறார்கள் கின்றது"},
+ te:{adverb:"ంగా",noun:"త్వం తనం శాస్త్రం",adjective:"మైన",verb:"స్తున్నాడు స్తున్నారు స్తోంది"}
+};
+const suffixLists=new Map(Object.entries(suffixRules).map(([locale,groups])=>[locale,Object.entries(groups).map(([tag,suffixes])=>[tag,suffixes.split(" ")])]));
+function suffixHint(word,locale){
+ const rules=suffixLists.get(locale);if(!rules)return null;
+ const compact=word.normalize("NFC");
+ if(!/^\p{L}[\p{L}\p{M}]*$/u.test(compact))return null;
+ const minimumStem=["ja","zh","ko"].includes(locale)?1:2;
+ for(const [tag,suffixes] of rules)for(const suffix of suffixes){
+  if(compact.endsWith(suffix)&&Array.from(compact.slice(0,-suffix.length).match(/\p{L}/gu)||[]).length>=minimumStem)return tag;
+ }
+ return null;
+}
+// Длинные поисковые имена с неизвестной грамматикой не получают случайную категорию.
+function classify(w,geo){
+ const locale=localeFor(w,geo),l=w.normalize("NFC").toLocaleLowerCase(locale);if(/^\p{N}+(?:[.,:/-]\p{N}+)*$/u.test(w))return "number";
+ if(!/[\p{L}\p{N}]/u.test(w))return "punct";
+ const local=localeWords.get(locale);if(local?.has(l))return local.get(l);
+ if(knownNames.has(l))return "name";
+ if(wordsByTag.has(l))return wordsByTag.get(l);
+ if(/^\p{Lu}{2,}$/u.test(w))return "name";
+ if(locale==="ru"&&/^[а-яё]+$/i.test(w)){if(/(ться|тись|чься|ться|еть|ить|овать|ироваться|ется|ются|ился|илась|или|ает|яют|евать)$/u.test(l))return "verb";if(/(ский|ская|ское|ские|ный|ная|ное|ные|овый|овая|овое|овые|чий|чая|чее|ый|ую|ая|ое|ее)$/u.test(l))return "adjective";if(/(ость|ение|ание|ция|ство|тель|ник|ница|мент|изм)$/u.test(l))return "noun";}
+ if(locale==="en"&&/^[a-z]+$/i.test(w)){if(/(ly)$/u.test(l))return "adverb";if(/(tion|ment|ness|ship|ism|ity|ance|ence)$/u.test(l))return "noun";if(/(ous|able|ible|ical|less|ful)$/u.test(l))return "adjective";if(/(ing|ed)$/u.test(l))return "verb";}
+ const hint=suffixHint(l,locale);if(hint)return hint;
+ if(/^\p{Lu}/u.test(w)&&/[\p{Ll}]/u.test(w))return "name";
+ return "unknown";
+}
+const countryNames=${JSON.stringify(countries)};
+const regionCache=new Map();
+const tokens=[];
+let state="idle",runId=0;
+const ADD_DELAY=85,REMOVE_DELAY=65;
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+function basicSegments(str){const re=/[\p{N}]+(?:[.,:/-][\p{N}]+)*|[\p{L}\p{M}\p{N}]+(?:['’][-\p{L}\p{M}\p{N}]+|-[\p{L}\p{M}\p{N}]+)*|[^\s]/gu;return (str.match(re)||[]).filter(w=>!/^\p{Cf}+$/u.test(w));}
+const segmenters=new Map();
+function segments(str,geo){
+ const locale=localeFor(str,geo);
+ if(!["ja","zh","ko","hi","kn","bn","ta","te"].includes(locale)||typeof Intl.Segmenter!=="function")return basicSegments(str);
+ let segmenter=segmenters.get(locale);
+ if(!segmenter){segmenter=new Intl.Segmenter(locale,{granularity:"word"});segmenters.set(locale,segmenter);}
+ return Array.from(segmenter.segment(str),part=>basicSegments(part.segment)).flat();
+}
+const target=$("phrase"),plus=$("add"),meta=$("meta"),created=$("created");
+function reserveMetadata(){
+ if(!meta.classList.contains("hidden"))return;
+ const date=new Date();
+ created.dateTime=date.toISOString();
+ created.textContent=date.toLocaleDateString("ru-RU",{day:"2-digit",month:"2-digit",year:"numeric"})+" · "+date.toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"});
+ meta.classList.add("reserve");meta.classList.remove("hidden");
+}
+function showMetadata(){
+ if(!tokens.length)return;
+ meta.classList.remove("reserve");
+}
+function hideMetadata(){meta.classList.add("hidden");meta.classList.remove("reserve");created.textContent="";}
+const minus=document.createElement("button");
+minus.type="button";minus.className="token control reverse";
+minus.setAttribute("aria-label","Очистить слова");
+function setState(next){
+ state=next;plus.disabled=next!=="idle";
+ if(next==="filling"){
+  minus.classList.add("reserve");minus.disabled=true;target.append(minus);
+ }else if(next==="full"){
+  minus.classList.remove("reserve");minus.disabled=false;target.append(minus);showMetadata();
+ }else{
+  minus.remove();
+  if(next==="clearing")meta.classList.add("reserve");
+  else if(next==="idle")hideMetadata();
+ }
+}
+function fits(){
+ const canvas=$("canvas"),cs=getComputedStyle(canvas);
+ const metaHeight=meta.classList.contains("hidden")?0:meta.offsetHeight+parseFloat(getComputedStyle(meta).marginTop);
+ const h=canvas.clientHeight-parseFloat(cs.paddingTop)-parseFloat(cs.paddingBottom)-metaHeight;
+ const w=canvas.clientWidth-parseFloat(cs.paddingLeft)-parseFloat(cs.paddingRight);
+ return target.getBoundingClientRect().height<=h+.25&&target.scrollWidth<=w+1;
+}
+function finishFill(){
+ setState("full");$("status").textContent="Заполнение завершено";
+}
+function fitViewport(){
+ if(state!=="full"&&state!=="filling")return;
+ let trimmed=false;
+ // A narrower viewport may show fewer words, but the font never changes.
+ while(tokens.length&&!fits()){tokens.pop().el.remove();trimmed=true;}
+ if(!tokens.length)hideMetadata();
+ if(trimmed&&state==="filling")finishFill();
+}
+function addToken(text,geo){
+ const el=document.createElement("span"),tag=classify(text,geo);
+ el.className="token";el.textContent=text;el.style.background=categories[tag][1];
+ el.setAttribute("aria-label",text+": "+categories[tag][0]);
+ tokens.push({text,geo,el});target.insertBefore(el,minus);reserveMetadata();
+ // Reserve the last control, then fill until the next word would overflow.
+ if(!fits()){tokens.pop();el.remove();if(!tokens.length)hideMetadata();return true;}
+ return false;
+}
+async function readRegion(geo){
+ const cached=regionCache.get(geo);
+ if(cached&&Date.now()-cached.loaded<180000)return cached.data;
+ const response=await fetch("/api/trends?geo="+encodeURIComponent(geo));
+ const data=await response.json();if(!response.ok)throw new Error(data.error||"RSS недоступен");
+ if(!Array.isArray(data.items)||!data.items.length)throw new Error("В ленте нет запросов");
+ regionCache.set(geo,{data,loaded:Date.now()});return data;
+}
+function shuffle(arr){for(let i=arr.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[arr[i],arr[j]]=[arr[j],arr[i]];}return arr;}
+async function getPhrase(cycle){
+ const all=Object.keys(countryNames).filter(geo=>geo!==cycle.lastGeo);
+ const candidates=shuffle(all);
+ for(const geo of candidates.slice(0,3)){
+  try{
+   const data=await readRegion(geo);
+   const options=data.items.filter(item=>!cycle.usedTitles.has(item.title)&&segments(item.title,geo).length);
+   const items=options.length?options:data.items.filter(item=>segments(item.title,geo).length);
+   if(!items.length)continue;
+   const item=items[Math.floor(Math.random()*items.length)];
+   cycle.lastGeo=geo;cycle.usedTitles.add(item.title);
+   return {geo,words:segments(item.title,geo)};
+  }catch{}
+ }
+ throw new Error("Не удалось получить тренды. Попробуй ещё раз.");
+}
+async function fill(){
+ if(state!=="idle")return;
+ $("error").classList.add("hidden");const cycle={id:++runId,lastGeo:null,usedTitles:new Set()};
+ setState("filling");
+ $("status").textContent="Заполнение";
+ try{
+  let pending=getPhrase(cycle).catch(error=>({error}));
+  while(state==="filling"&&cycle.id===runId){
+   const phrase=await pending;
+   if(state!=="filling"||cycle.id!==runId)return;
+   if(phrase.error)throw phrase.error;
+   // Fetch the next phrase while words from this phrase are being placed.
+   pending=getPhrase(cycle).catch(error=>({error}));
+   for(const word of phrase.words){
+    if(state!=="filling"||cycle.id!==runId)return;
+    if(addToken(word,phrase.geo)){finishFill();return;}
+    await pause(ADD_DELAY);
+   }
+  }
+ }catch(error){
+  if(state!=="filling"||cycle.id!==runId)return;
+  if(tokens.length)setState("full");else setState("idle");
+  $("error").textContent=error.message;$("error").classList.remove("hidden");$("status").textContent="Лента недоступна";
+ }
+}
+async function clearWords(){
+ if(state!=="full")return;
+ $("error").classList.add("hidden");setState("clearing");$("status").textContent="Очистка";
+ while(tokens.length){
+  tokens.pop().el.remove();
+  await pause(REMOVE_DELAY);
+ }
+ setState("idle");hideMetadata();$("status").textContent="";
+}
+plus.addEventListener("click",fill);
+minus.addEventListener("click",clearWords);
+if(typeof ResizeObserver!=="undefined"){const ro=new ResizeObserver(fitViewport);ro.observe($("canvas"));}else window.addEventListener("resize",fitViewport);
+</script></body></html>`;

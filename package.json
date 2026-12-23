@@ -1,0 +1,12 @@
+{
+  "name": "context-trend-text-lab",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node server.mjs",
+    "build": "node --check server.mjs && node --check worker/index.js",
+    "test": "node --test test/*.test.mjs"
+  }
+}
